@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Cyberware Loadout Builder - offline desktop app",
   "main": "main.js",
-  "author": "CzechSpace",
+  "author": { "name": "CzechSpace", "email": "mygamesyhry@gmail.com" },
   "license": "MIT",
   "scripts": {
     "start": "electron .",
