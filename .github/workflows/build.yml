@@ -85,11 +85,18 @@ jobs:
           sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/" android/app/build.gradle
 
       - name: App icon from build/icon.png
-        continue-on-error: true
         run: |
-          mkdir -p assets
-          cp build/icon.png assets/icon-only.png
-          npx --yes @capacitor/assets generate --android --iconBackgroundColor '#0a0508' --iconBackgroundColorDark '#0a0508'
+          RES=android/app/src/main/res
+          # remove the default Capacitor icons (incl. the adaptive icon that overrides plain PNGs on Android 8+)
+          rm -rf $RES/mipmap-anydpi-v26
+          rm -f $RES/drawable-v24/ic_launcher_foreground.xml $RES/drawable/ic_launcher_background.xml
+          for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            dir=$RES/mipmap-${d%%:*}; size=${d##*:}
+            mkdir -p $dir
+            rm -f $dir/ic_launcher*
+            convert build/icon.png -resize ${size}x${size} $dir/ic_launcher.png
+            cp $dir/ic_launcher.png $dir/ic_launcher_round.png
+          done
 
       - name: Sync web files into the Android project
         run: npx cap sync android
