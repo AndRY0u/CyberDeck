@@ -5,18 +5,15 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 jobs:
-  # ---------------------------------------------------------------
-  # Desktop (your existing Electron build, unchanged)
-  # ---------------------------------------------------------------
+  # ───────────── Desktop (unchanged) ─────────────
   desktop:
     strategy:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -42,11 +39,13 @@ jobs:
             dist/*.AppImage
             dist/*.deb
 
-  # ---------------------------------------------------------------
-  # Android .apk  (Capacitor wraps the ./src web app)
-  # ---------------------------------------------------------------
+  # ───────────── Android APK ─────────────
   android:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'   # not needed for the APK, saves time
     steps:
       - uses: actions/checkout@v4
 
@@ -59,45 +58,50 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Create Capacitor project from ./src
+      - name: Install Capacitor (not saved into package.json, desktop build stays untouched)
+        run: npm install --no-save @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+
+      - name: Capacitor config (uses src/ as the app)
         run: |
-          mkdir mobile
-          cp -r src mobile/www
-          cp build/icon.png mobile/icon.png
-          cd mobile
-          npm init -y
-          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
-          cat > capacitor.config.json <<'EOF'
+          cat > capacitor.config.json <<'JSON'
           {
             "appId": "com.example.cyberware",
             "appName": "Cyberware",
-            "webDir": "www",
-            "android": { "allowMixedContent": true }
+            "webDir": "src",
+            "backgroundColor": "#0a0508",
+            "server": { "androidScheme": "https" }
           }
-          EOF
-          npx cap add android
-          npx cap sync android
+          JSON
 
-      - name: Add mic permission (needed for Comms calls)
+      - name: Add Android platform
+        run: npx cap add android
+
+      - name: Permissions (mic for Comms calls, audio, vibration)
         run: |
-          cd mobile
-          sed -i 's#<application#<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <application#' android/app/src/main/AndroidManifest.xml
+          sed -i 's#<application#<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.VIBRATE" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-feature android:name="android.hardware.microphone" android:required="false" />\n    <application#' android/app/src/main/AndroidManifest.xml
 
-      - name: App icon
+      - name: Version code from run number
+        run: |
+          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/" android/app/build.gradle
+
+      - name: App icon from build/icon.png
         continue-on-error: true
         run: |
-          cd mobile
           mkdir -p assets
-          cp icon.png assets/icon-only.png
-          cp icon.png assets/icon-foreground.png
-          npx --yes @capacitor/assets generate --android --iconBackgroundColor '#000000' --iconBackgroundColorDark '#000000'
+          cp build/icon.png assets/icon-only.png
+          npx --yes @capacitor/assets generate --android --iconBackgroundColor '#0a0508' --iconBackgroundColorDark '#0a0508'
+
+      - name: Sync web files into the Android project
+        run: npx cap sync android
 
       - name: Build APK
+        working-directory: android
         run: |
-          cd mobile/android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk ../../Cyberware.apk
+
+      - name: Rename APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk Cyberware.apk
 
       - uses: actions/upload-artifact@v4
         with:
@@ -109,58 +113,3 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: Cyberware.apk
-
-  # ---------------------------------------------------------------
-  # iPhone .ipa  (UNSIGNED - install by sideloading, see notes below)
-  # ---------------------------------------------------------------
-  ios:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Create Capacitor project from ./src
-        run: |
-          mkdir mobile
-          cp -r src mobile/www
-          cd mobile
-          npm init -y
-          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/ios@7
-          cat > capacitor.config.json <<'EOF'
-          {
-            "appId": "com.example.cyberware",
-            "appName": "Cyberware",
-            "webDir": "www"
-          }
-          EOF
-          npx cap add ios
-          npx cap sync ios
-
-      - name: Add mic usage text (needed for Comms calls)
-        run: |
-          /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string Cyberware uses the microphone for Comms calls." mobile/ios/App/App/Info.plist
-
-      - name: Build unsigned IPA
-        run: |
-          cd mobile/ios/App
-          xcodebuild -workspace App.xcworkspace -scheme App \
-            -configuration Release -sdk iphoneos \
-            -archivePath "$PWD/build/App.xcarchive" archive \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
-          mkdir -p Payload
-          cp -R build/App.xcarchive/Products/Applications/App.app Payload/
-          zip -qr ../../../Cyberware-unsigned.ipa Payload
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cyberware-ios-ipa
-          path: Cyberware-unsigned.ipa
-
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: Cyberware-unsigned.ipa
